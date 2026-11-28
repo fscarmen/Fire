@@ -50,10 +50,6 @@ extension FireInputController {
         // 而 inputMode 是全局的，如果是 activateServer 先调用，则会写入 inputMode
         // 在后调用 deactivateServer 中保存 inputMode 时，保存的已经不是之前的 inputMode 了
         savePreviousClientInputMode()
-
-        // 新客户端的 markedText 状态是空的，必须让我们本地缓存失效，
-        // 否则 markText() 的「内容未变就跳过」优化会漏发第一次标记。
-        resetMarkedTextState()
         CandidatesWindow.shared.inputController = self
 
         if IsSecureEventInputEnabled() {

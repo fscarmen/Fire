@@ -25,15 +25,6 @@ class FireInputController: IMKInputController, InputContext  {
 
     var session = Fire.shared.createSession()
 
-    /// 上一次发给 client 的 markedText 内容。内容未变时跳过 setMarkedText，
-    /// 避免每次按键/上屏都跨进程调用客户端（Chrome / Electron 下尤其明显）。
-    /// 新客户端激活时由 activateServer 重置。
-    var lastMarkedTextValue: String? = nil
-
-    func resetMarkedTextState() {
-        lastMarkedTextValue = nil
-    }
-
     func commit(_ text: String) {
         FireLog.input.debug("commit: \(text)")
         self.insertText(text)
@@ -85,14 +76,13 @@ class FireInputController: IMKInputController, InputContext  {
         if Defaults[.showCodeInWindow] {
             selected = self.origin.count > 0 ? " " : ""
         }
-        // 组字区内容没变就不重复 setMarkedText：这是一次跨进程 IPC，
-        // 原来每次按键（含纯候选选择、提交后清理）都会发一次。
-        if selected == lastMarkedTextValue { return }
         let attrs = mark(forStyle: kTSMHiliteConvertedText, at: NSRange(location: NSNotFound, length: selected.count))  as? [NSAttributedString.Key: Any]
         if let attrs = attrs {
             let text = NSAttributedString(string: selected, attributes: attrs)
+            // 微信等 Electron/自绘输入框依赖每次按键都收到 setMarkedText 来同步
+            // 组字区状态；缓存跳过会让客户端内部状态与 origin 脱节，导致原码泄漏。
+            // 这里保持上游原样，不做「内容未变就跳过」优化。
             client()?.setMarkedText(text, selectionRange: selectionRange(), replacementRange: replacementRange())
-            lastMarkedTextValue = selected
         }
     }
 
@@ -236,6 +226,7 @@ class FireInputController: IMKInputController, InputContext  {
             && Utils.mayNeedWhitespace(before: text)
         // 成对标点上屏需要知道原光标位置；与空格检查共用一次 getCursorOffset()，
         // 原来这里会重复查两次（getTextBefore 内部一次，本处再一次）。
+        // 成对标点回移需要上屏前的光标位置；与空格检查共用一次 getCursorOffset()。
         let mayBePair = Defaults[.enablePunctuationAutoPair] && Engine.isPair(text)
         let cursor = (needsWhitespaceCheck || mayBePair) ? getCursorOffset() : -1
         if needsWhitespaceCheck, cursor > 0 {
@@ -252,26 +243,15 @@ class FireInputController: IMKInputController, InputContext  {
         client()?.insertText(value, replacementRange: replacementRange())
         clean()
 
-        // 成对标点：原来固定等 100ms 才第一次轮询、最长 300ms（连续打标点有明显顿挫）。
-        // 现在先同步试一次，客户端已更新立即移回；否则 10ms 粒度重试、120ms 封顶。
-        if mayBePair, cursor >= 0, Engine.isPair(newText) {
-            moveCaretBackAfterPair(from: cursor)
-        }
-    }
-
-    /// 成对标点插入后把光标移回两个符号之间。
-    private func moveCaretBackAfterPair(from cursor: Int) {
-        let deadline = Date().addingTimeInterval(0.12)
-        func attempt() {
-            guard self.getCursorOffset() > cursor else {
-                if Date() < deadline {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.01, execute: attempt)
-                }
-                return
+        // 成对标点：保持上游原样（异步首试 + 100ms 间隔 + 300ms 超时）。
+        // 微信等客户端光标更新较慢，缩短到 120ms + 同步首试会导致光标不回移。
+        if Engine.isPair(newText) {
+            Utils.retryUntil(interval: 0.1, timeout: 0.3) {
+                guard cursor < self.getCursorOffset() else { return false }
+                self.moveCursor(-1)
+                return true
             }
-            self.moveCursor(-1)
         }
-        attempt()
     }
     // 光标位置，不考虑组字区
     func getCursorOffset() -> Int {
