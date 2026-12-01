@@ -22,6 +22,31 @@ private enum CandidateTextMetrics {
     private static var radicalFonts: [Int: NSFont] = [:]
     private static let widthLimit = 4096
 
+    /// 主屏宽度缓存。
+    ///
+    /// contentMaxWidth 在 body 求值里被 labelWidth / horizontalLines 反复读取，
+    /// 原来每次都要走一遍 NSScreen.main，而 body 在每次按键刷新候选时都会重算。
+    /// 屏宽只在显示器配置变化时才变，这里缓存起来并用系统通知失效。
+    private static var cachedScreenWidth: CGFloat?
+    private static var screenObserver: NSObjectProtocol?
+
+    static var screenWidth: CGFloat {
+        if let cached = cachedScreenWidth { return cached }
+        if screenObserver == nil {
+            // NSScreen 变化（插拔显示器、改分辨率、切主屏）时清空缓存
+            screenObserver = NotificationCenter.default.addObserver(
+                forName: NSApplication.didChangeScreenParametersNotification,
+                object: nil,
+                queue: .main
+            ) { _ in
+                CandidateTextMetrics.cachedScreenWidth = nil
+            }
+        }
+        let width = NSScreen.main?.frame.width ?? 1280
+        cachedScreenWidth = width
+        return width
+    }
+
     static func font(ofSize size: CGFloat) -> NSFont {
         let key = Int((size * 4).rounded())
         if let cached = fonts[key] { return cached }
@@ -246,7 +271,8 @@ struct CandidatesView: View {
 
     /// 行宽随字号变化，约为屏幕宽度的四成出头，与鼠须管 maxTextWidth 同一公式。
     private var contentMaxWidth: CGFloat {
-        let screenWidth = NSScreen.main?.frame.width ?? 1280
+        // 屏宽走缓存，避免每次 body 求值都遍历 NSScreen
+        let screenWidth = CandidateTextMetrics.screenWidth
         let fontScale = CGFloat(effectiveConfig.fontSize) / 12
         let ratio = min(1, 1.0 / 3.0 + fontScale / 12)
         let inset = CGFloat(effectiveConfig.windowPaddingLeft + effectiveConfig.windowPaddingRight)

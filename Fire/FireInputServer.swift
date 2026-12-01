@@ -52,6 +52,15 @@ extension FireInputController {
         savePreviousClientInputMode()
         CandidatesWindow.shared.inputController = self
 
+        // 在焦点进入输入框时就把候选窗的首次布局跑掉。
+        // 首次布局包含字体获取、文本测量、Auto Layout 求值和图层建立，是候选窗
+        // 弹出延迟里最大的一块一次性开销；放在这里执行用户感知不到，
+        // 之后第一下按键就能直接出图。已预热过则立即返回。
+        // 异步执行：同步做布局会在切应用时卡住输入法线程（同下方 toast 的坑）。
+        DispatchQueue.main.async {
+            CandidatesWindow.shared.warmUp()
+        }
+
         if IsSecureEventInputEnabled() {
             /** 安全事件输入模式指输入密码的场景
              * 一般情况下系统会自动切换到 ABC 输入法，在输入过程中不会调用第三方输入法

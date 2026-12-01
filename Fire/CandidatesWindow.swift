@@ -22,6 +22,63 @@ class CandidatesWindow: NSPanel, NSWindowDelegate {
     /// 合并「刷新保护期」的复位任务：原来每次按键都会排一个 0.2s 的 asyncAfter，
     /// 快速输入时同时间存在几十个任务，这里只保留最后一个。
     private var refreshResetTask: DispatchWorkItem?
+    /// 是否已经跑过预热布局
+    private var warmedUp = false
+
+    /// 预热 SwiftUI 渲染图。
+    ///
+    /// 候选窗对象在 activateServer（切到输入框）时就已经创建，但真正的首次布局——
+    /// 字体获取、候选文本测量、Auto Layout 求值、图层建立——会推迟到第一次
+    /// 候选窗真正弹出时才发生，于是"刚点进输入框、打第一个字"时候选框出现明显迟疑。
+    /// 这里用一条临时候选在窗口不可见的状态下先跑一遍完整布局，把这份一次性开销
+    /// 前移到焦点切换时（用户感知不到），之后弹出即可直接出图。
+    func warmUp() {
+        guard !warmedUp else { return }
+        // 窗口已经可见说明预热来晚了（用户已经开始打字），此时绝不能改动视图内容，
+        // 否则会覆盖正在显示的候选词。
+        guard !isVisible else {
+            warmedUp = true
+            return
+        }
+        warmedUp = true
+
+        // 注意：hostingView.rootView 是只读属性，取出的结构体副本改了不会回写，
+        // 必须每次通过 hostingView.rootView.xxx 赋值才能让 SwiftUI 收到更新。
+        // 保存当前状态，预热结束后原样恢复，避免预热内容残留或被误判为"内容未变"
+        let savedCandidates = hostingView.rootView.candidates
+        let savedOrigin = hostingView.rootView.origin
+        let savedHasNext = hostingView.rootView.hasNext
+        let savedHasPrev = hostingView.rootView.hasPrev
+        let savedSelected = hostingView.rootView.selectedIndex
+
+        // 用两个候选（含序号与候选提示）覆盖更完整的排版分支，预热更彻底
+        hostingView.rootView.candidates = [
+            Candidate(code: "a", text: "工", type: .wb),
+            Candidate(code: "ab", text: "戈", type: .wb),
+        ]
+        hostingView.rootView.origin = "a"
+        hostingView.rootView.hasNext = true
+        hostingView.rootView.hasPrev = false
+        hostingView.rootView.selectedIndex = 0
+        flushLayout()
+
+        hostingView.rootView.candidates = savedCandidates
+        hostingView.rootView.origin = savedOrigin
+        hostingView.rootView.hasNext = savedHasNext
+        hostingView.rootView.hasPrev = savedHasPrev
+        hostingView.rootView.selectedIndex = savedSelected
+        flushLayout()
+    }
+
+    /// 让 SwiftUI 立即完成布局。
+    ///
+    /// 根视图内容变化会改变候选窗的期望尺寸，原来要等下一个 runloop 由
+    /// windowDidResize 通知回来才纠正，表现为"先按上一次的尺寸出现在旧位置、
+    /// 再跳一次到正确位置"的双帧。这里在定位前先把布局跑完，让这一帧就用对尺寸。
+    private func flushLayout() {
+        hostingView.layoutSubtreeIfNeeded()
+        contentView?.layoutSubtreeIfNeeded()
+    }
 
     private func armRefreshGuard() {
         refreshing = true
@@ -108,6 +165,10 @@ class CandidatesWindow: NSPanel, NSWindowDelegate {
             self.hostingView.rootView.selectedIndex = index
             self.inputController?.selectedIndex = index
         }
+        // 先把布局跑完再定位：否则 frame.size 还是上一轮的内容尺寸，
+        // clampedTopLeft / setFrameTopLeftPoint 会先按旧尺寸摆一次、再被
+        // windowDidResize 拉回，表现为候选窗"跳出后再位移"的抖动。
+        flushLayout()
         placeAtClampedTopLeft(topLeft)
         self.orderFrontRegardless()
 //        NSApp.setActivationPolicy(.prohibited)
